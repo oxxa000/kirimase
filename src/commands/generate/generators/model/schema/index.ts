@@ -157,13 +157,54 @@ ${userGeneratedFields}${addUserReferenceIfBelongsToUser(schema, mappings)}
   return `${importStatement}\n\n${drizzleSchemaContent}\n\n${zodSchemas}`;
 };
 
+const generateIndexFields = (
+  schema: Schema,
+  relations: DBField[],
+  usingPlanetscale: boolean
+): string => {
+  const { index, belongsToUser } = schema;
+  // Handle the case where index is null and there are no relations and usingPlanetscale is false
+  if (index === null && relations.length === 0 && !usingPlanetscale) {
+    return "";
+  }
+
+  // Start building the @@index
+  let fields: string[] = [];
+
+  // If there is an index, push it to fields array
+  if (index !== null) {
+    fields.push(toCamelCase(index));
+  }
+
+  if (belongsToUser) {
+    fields.push("userId");
+  }
+
+  // If using planetscale and there are relations, add relations to fields array
+  if (usingPlanetscale && relations.length > 0) {
+    fields = fields.concat(
+      relations.map((relation) => toCamelCase(relation.name))
+    );
+  }
+
+  const uniqueFields = Array.from(new Set(fields));
+
+  return `\n  ${uniqueFields
+    .map((field) => `@@index([${field}])`)
+    .join("\n  ")}`;
+};
+
 const generatePrismaSchema = (
   schema: Schema,
   mappings: TypeMap,
-  zodSchemas: string
+  zodSchemas: string,
+  usingPlanetscale: boolean
 ) => {
   const { tableNameSingularCapitalised, tableNameCamelCase } = formatTableName(
     schema.tableName
+  );
+  const relations = schema.fields.filter(
+    (field) => field.type === "References"
   );
   const prismaSchemaContent = `model ${tableNameSingularCapitalised} {
     id    String @id @default(cuid())
@@ -174,20 +215,18 @@ const generatePrismaSchema = (
     schema.belongsToUser
       ? "userId String\n  user User @relation(fields: [userId], references: [id], onDelete: Cascade)"
       : ""
-  }${schema.index ? `\n  @@index([${schema.index}])` : ""}
+  }${generateIndexFields(schema, relations, usingPlanetscale)}
 }`;
   addToPrismaSchema(prismaSchemaContent, tableNameSingularCapitalised);
   addToPrismaModel(
     "User",
     `${tableNameCamelCase} ${tableNameSingularCapitalised}[]`
   );
-  const relations = schema.fields.filter(
-    (field) => field.type.toLowerCase() === "references"
-  );
   relations.forEach((relation) => {
     const { references } = relation;
     const { tableNameSingularCapitalised: singularCapitalised } =
       formatTableName(references);
+    console.log(relations, references, singularCapitalised);
     addToPrismaModel(
       singularCapitalised,
       `${tableNameCamelCase} ${tableNameSingularCapitalised}[]`
@@ -213,6 +252,11 @@ export function generateModelContent(schema: Schema, dbType: DBType) {
     );
   }
   if (orm === "prisma") {
-    return generatePrismaSchema(schema, mappings, zodSchemas);
+    return generatePrismaSchema(
+      schema,
+      mappings,
+      zodSchemas,
+      provider === "planetscale"
+    );
   }
 }
